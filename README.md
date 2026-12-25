@@ -14,7 +14,7 @@ through them in order (about 45 seconds) and alerts you as soon as it finds some
 ## Choosing what to watch
 
 `watchlist.json` lists the `"pages"` to check, most wanted first. Every 30 minutes the bot also looks for new pages
-in the site's menu and sitemap. Perfume, socks, underwear, baccarat and eyewear are ignored (`NOT_CLOTHING` in
+in the site's menu and sitemap. Perfume, socks, underwear, baccarat, eyewear and slippers are ignored (`NOT_CLOTHING` in
 `restock_bot.py`). To also watch one specific product, add it to `"items"`:
 
 ```json

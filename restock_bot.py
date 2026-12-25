@@ -39,8 +39,8 @@ DELAY_BETWEEN_REQUESTS = 6  # seconds; the site rate-limits bursts
 
 PAGE_DELAY = 3  # seconds between clothing pages (closed ones are tiny redirects)
 
-# Categories to ignore: not clothing.
-NOT_CLOTHING = {"baccarat", "scents", "socks", "intimates", "boxers-leggings", "underwear", "eyewear"}
+# Categories to ignore.
+NOT_CLOTHING = {"baccarat", "scents", "socks", "intimates", "boxers-leggings", "underwear", "eyewear", "slippers"}
 
 
 class RateLimited(Exception):
@@ -245,7 +245,8 @@ def clothing_pages(cfg, state):
             state["_pages_checked"] = int(time.time())
         except (urllib.error.URLError, TimeoutError) as e:
             log(f"  ! couldn't look for new pages: {e}")
-    return pages + [p for p in state.get("_found_pages", []) if p not in pages]
+    return pages + [p for p in state.get("_found_pages", [])
+                    if p not in pages and p not in NOT_CLOTHING]
 
 
 def alert_product(p, cfg):
