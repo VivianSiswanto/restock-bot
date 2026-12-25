@@ -49,7 +49,7 @@ On a Mac it also shows a Mac notification, and can send iMessages to the numbers
 
 ## Notes
 
-- The site blocks rapid requests, so the bot waits 3 to 6 seconds between requests. When it's blocked, it skips that
-  round and tries again next time.
+- The site blocks rapid requests, so the bot waits 3 to 6 seconds between requests. When it's blocked, it stops and
+  waits 10 minutes before trying again.
 - GitHub turns off scheduled jobs in a repo that has no activity for 60 days. If alerts stop, open the Actions
   tab and re-enable the workflow.

@@ -7,3 +7,4 @@ launchd.*.log
 permtest.log
 __pycache__/
 .DS_Store
+state.local.json

@@ -26,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WATCHLIST = HERE / "watchlist.json"            # products to watch (safe to share)
 PRIVATE_SETTINGS = HERE / "settings.local.json"  # your ntfy topic, phone numbers (never uploaded)
-STATE = HERE / "state.json"
+STATE = HERE / os.environ.get("RESTOCK_STATE", "state.json")  # the Mac keeps its own copy
 ON_MAC = sys.platform == "darwin"
 LOG = HERE / "restock_bot.log"
 
@@ -38,6 +38,8 @@ DELAY_BETWEEN_REQUESTS = 6  # seconds; the site rate-limits bursts
 
 
 PAGE_DELAY = 3  # seconds between clothing pages (closed ones are tiny redirects)
+
+BLOCK_PAUSE = 600  # seconds to back off after the site blocks us
 
 # Categories to ignore.
 NOT_CLOTHING = {"baccarat", "scents", "socks", "intimates", "boxers-leggings", "underwear", "eyewear", "slippers"}
@@ -442,13 +444,19 @@ def load_config():
 def run_once():
     cfg = load_config()
     state = load_json(STATE, {})
+    wait = state.get("_paused_until", 0) - time.time()
+    if wait > 0:
+        log(f"Paused after a block; next check in {wait / 60:.0f} min.")
+        return
+    state.pop("_paused_until", None)
     try:
         check_clothing(cfg, state)
         if cfg.get("items"):  # optional: specific products to watch as well
             time.sleep(DELAY_BETWEEN_REQUESTS)
             check_watchlist(cfg, state)
     except RateLimited as e:
-        log(f"Site is rate-limiting us ({e}); stopping this round, will retry next time.")
+        state["_paused_until"] = int(time.time()) + BLOCK_PAUSE
+        log(f"Site is rate-limiting us ({e}); pausing for {BLOCK_PAUSE // 60} minutes.")
     finally:
         STATE.write_text(json.dumps(state, indent=2))
 
