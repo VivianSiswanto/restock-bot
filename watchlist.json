@@ -1,6 +1,18 @@
 {
   "watch_new_products": true,
   "categories": [],
+  "extra_pages": [
+    "t-shirt",
+    "sweater",
+    "sweatshirt",
+    "shirt",
+    "denim",
+    "pants",
+    "shorts",
+    "jacket",
+    "jersey",
+    "beanie"
+  ],
   "items": [
     {
       "url": "https://www.chromehearts.com/scents/33-eau-de-parfum/162006CRYXXX272.html"

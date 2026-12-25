@@ -27,6 +27,15 @@ Each run checks every shop category (found from the site's menu) and alerts you 
 before. To check only some categories, set `"categories": ["scents", "socks"]`. To turn this off, set
 `"watch_new_products": false`. If more than 5 new products appear at once, you get 5 alerts plus one summary.
 
+## Clothing drops
+
+Clothing pages such as `/hoodie` and `/t-shirt` aren't in the site's menu and are switched off except during a drop.
+The bot checks every category page in the sitemap plus the ones in `"extra_pages"`, and alerts you when:
+
+- something new appears (**NEW**),
+- something it has seen before returns (**BACK ON SITE**), or
+- a listed item, or one of its sizes, comes back in stock (**RESTOCK**).
+
 ## Alerts
 
 - **ntfy** (phone): install the free ntfy app and subscribe to your topic. The topic name is stored as the
