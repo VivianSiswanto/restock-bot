@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Chrome Hearts restock watcher.
+"""Chrome Hearts clothing drop watcher.
 
-Checks each product in watchlist.json using the store's public product-variation
-endpoint, and sends a phone alert (photo, price, sizes in stock) when something
-comes back in stock, including when a single size comes back.
+Clothing pages (/hoodie, /t-shirt, ...) redirect to the homepage except during a drop.
+This checks each one and sends a phone alert (photo, price, sizes) as soon as clothing
+appears, returns, or comes back in stock.
 
 Run once:        python3 restock_bot.py
-Run in a loop:   python3 restock_bot.py --loop 600
+Run in a loop:   python3 restock_bot.py --loop 300
 Test alerts:     python3 restock_bot.py --test-notify
 """
 import argparse
@@ -37,8 +37,10 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 DELAY_BETWEEN_REQUESTS = 6  # seconds; the site rate-limits bursts
 
 
-# Everything outside these categories counts as clothing/accessories and gets its sizes tracked.
-NOT_CLOTHING = {"baccarat", "scents", "socks", "intimates", "boxers-leggings", "underwear"}
+PAGE_DELAY = 3  # seconds between clothing pages (closed ones are tiny redirects)
+
+# Categories to ignore: not clothing.
+NOT_CLOTHING = {"baccarat", "scents", "socks", "intimates", "boxers-leggings", "underwear", "eyewear"}
 
 
 class RateLimited(Exception):
@@ -191,99 +193,123 @@ def parse_tiles(page_html, category):
     return products
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def open_page(category):
+    """HTML of a category page, or None while it's closed (closed pages redirect to the homepage)."""
+    req = urllib.request.Request(f"{BASE}/{category}", headers={"User-Agent": UA, "Accept": "text/html"})
+    try:
+        with _opener.open(req, timeout=15) as r:
+            text = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code in (301, 302, 303, 307, 308, 404, 410):
+            return None
+        if e.code in (403, 429, 503):
+            raise RateLimited(f"HTTP {e.code}")
+        raise
+    if "challenges.cloudflare.com" in text and "data-pid" not in text:
+        raise RateLimited("bot challenge page")
+    return text
+
+
 def scan_category(category):
-    products, url, pages = {}, f"{BASE}/{category}", 0
-    while url and pages < 20:
-        if pages:
-            time.sleep(DELAY_BETWEEN_REQUESTS)
-        page = fetch_page(url)
-        pages += 1
+    """Products on a clothing page: {} while it's closed."""
+    page, products, pages = open_page(category), {}, 0
+    while page:
         products.update(parse_tiles(page, category))
+        pages += 1
         more = re.search(r'(/on/demandware\.store/[^"\s]*Search-UpdateGrid\?[^"\s]+)', page)
-        url = urllib.parse.urljoin(BASE, html.unescape(more.group(1))) if more else None
+        if not more or pages >= 20:
+            break
+        time.sleep(PAGE_DELAY)
+        page = fetch_page(urllib.parse.urljoin(BASE, html.unescape(more.group(1))))
     return products
 
 
-def check_new_products(cfg, state):
-    categories = cfg.get("categories") or []
-    if not categories:
-        menu = discover_categories(fetch_page(BASE + "/"))
-        time.sleep(DELAY_BETWEEN_REQUESTS)
+def clothing_pages(cfg, state):
+    """Pages to check, most wanted first. Every 30 minutes, also look for pages we don't know about."""
+    pages = list(cfg.get("pages") or [])
+    if time.time() - state.get("_pages_checked", 0) > 1800:
         try:
-            drops = discover_drop_pages()
+            found = discover_categories(fetch_page(BASE + "/"))
+            time.sleep(PAGE_DELAY)
+            found += discover_drop_pages()
+            time.sleep(PAGE_DELAY)
+            state["_found_pages"] = sorted(set(found) - NOT_CLOTHING)
+            state["_pages_checked"] = int(time.time())
         except (urllib.error.URLError, TimeoutError) as e:
-            log(f"  ! couldn't read the sitemap: {e}")
-            drops = []
-        drops = sorted(set(drops + (cfg.get("extra_pages") or [])) - set(menu) - {"underwear"})
-        categories = drops + menu  # drops first: they sell out fastest
-        time.sleep(DELAY_BETWEEN_REQUESTS)
+            log(f"  ! couldn't look for new pages: {e}")
+    return pages + [p for p in state.get("_found_pages", []) if p not in pages]
 
-    first_run = "_seen_products" not in state
+
+def alert_product(p, cfg):
+    """Look up sizes and send the alert straight away."""
+    lines = [p["price"], f"Category: {p['category']}"]
+    try:
+        info = check_item({"url": p["url"]})
+        if info["sizes"]:
+            lines.append(f"Sizes in stock: {', '.join(info['sizes'])}")
+        if len(info["colors"]) > 1:
+            lines.append(f"Colors: {', '.join(info['colors'])}")
+        if not info["available"]:
+            lines.append("Not available to buy yet")
+        p["image"] = p["image"] or info["image"]
+    except Exception as e:  # never hold back an alert because the size lookup failed
+        log(f"  ! couldn't look up sizes for {p['name']}: {e}")
+    notify(f"{p['label']}: {p['name']}", "\n".join(l for l in lines if l), p["url"], cfg, p["image"])
+
+
+def check_clothing(cfg, state):
     seen = set(state.get("_seen_products", []))
-    listed_before = set(state.get("_listed_products", seen))
-    listed_now, complete, clothing = set(), True, {}
-    new = []
-    for i, cat in enumerate(categories):
+    listed = state.setdefault("_listed", {})  # page -> products on it at the last check
+    pages = clothing_pages(cfg, state)
+    open_now, on_sale = [], {}
+    for i, page in enumerate(pages):
         if i:
-            time.sleep(DELAY_BETWEEN_REQUESTS)
+            time.sleep(PAGE_DELAY)
         try:
-            found = scan_category(cat)
-        except urllib.error.HTTPError as e:
-            if e.code not in (404, 410):  # those just mean the page doesn't exist right now
-                log(f"  ! category /{cat}: HTTP {e.code}")
-                complete = False
-            continue
+            found = scan_category(page)
+        except (urllib.error.URLError, TimeoutError) as e:
+            log(f"  ! /{page}: {e}")
+            continue  # keep what we knew, so an error can't cause a false alert
+        listed_anywhere = {pid for pids in listed.values() for pid in pids}
+        fresh = []
         for pid, p in found.items():
-            if pid not in listed_now and (pid not in seen or pid not in listed_before):
+            if pid not in listed_anywhere:
                 p["label"] = "BACK ON SITE" if pid in seen else "NEW"
-                new.append(p)
+                fresh.append(p)
                 state.pop(p["url"] + "{}", None)  # start its stock history afresh
-            elif cat not in NOT_CLOTHING:
-                clothing[pid] = p
-            seen.add(pid)
-            listed_now.add(pid)
-        state["_seen_products"] = sorted(seen)  # save progress even if a later page is blocked
+            else:
+                on_sale[pid] = p
+        # Remember before alerting, so a crash or block can't repeat the same alerts.
+        seen |= set(found)
+        state["_seen_products"] = sorted(seen)
+        if found:
+            listed[page] = sorted(found)
+            open_now.append(page)
+        else:
+            listed.pop(page, None)
+        for p in fresh:
+            log(f"  >>> {p['label']}: {p['name']} ({p['category']}, {p['price']})")
+        if len(fresh) > 5:  # big drop: say so first, then details for the first few
+            notify(f"DROP: {len(fresh)} items on /{page}",
+                   "\n".join(f"{p['name']} · {p['price']}" for p in fresh[:15]),
+                   f"{BASE}/{page}", cfg, fresh[0]["image"])
+        for p in fresh[:5]:
+            alert_product(p, cfg)
+            time.sleep(PAGE_DELAY)
+    log(f"Checked {len(pages)} clothing pages; open now: {', '.join(open_now) or 'none'}")
 
-    # Only forget a product was listed after a full scan, so an error can't cause a false alert.
-    state["_listed_products"] = sorted(listed_now if complete else listed_now | listed_before)
-
-    if first_run:
-        log(f"New-product watch started: remembering {len(seen)} current products "
-            f"across {len(categories)} categories ({', '.join(categories)}).")
-        return
-    log(f"New-product scan: {len(seen)} products known, {len(new)} new or back.")
-
-    for n, p in enumerate(new):
-        if n >= 5:
-            rest = new[5:]
-            notify(f"{len(rest)} more new or returning products",
-                   "\n".join(f"{q['name']} · {q['price']}" for q in rest[:15]),
-                   rest[0]["url"], cfg, rest[0]["image"])
-            break
-        log(f"  >>> {p['label']}: {p['name']} ({p['category']}, {p['price']})")
-        lines = [p["price"], f"Category: {p['category']}"]
-        try:  # look up sizes for the alert
-            time.sleep(DELAY_BETWEEN_REQUESTS)
-            info = check_item({"url": p["url"]})
-            if info["sizes"]:
-                lines.append(f"Sizes in stock: {', '.join(info['sizes'])}")
-            if len(info["colors"]) > 1:
-                lines.append(f"Colors: {', '.join(info['colors'])}")
-            if not info["available"]:
-                lines.append("Not available to buy yet")
-            p["image"] = p["image"] or info["image"]
-        except RateLimited:
-            pass
-        except Exception as e:
-            log(f"  ! couldn't look up sizes for {p['name']}: {e}")
-        notify(f"{p['label']}: {p['name']}", "\n".join(l for l in lines if l), p["url"], cfg, p["image"])
-
-    # Clothing that stays listed: alert when it, or one of its sizes, comes back in stock.
-    watched = {pid_from_url(i["url"]) for i in cfg.get("items", [])}
-    items = [{"url": p["url"]} for pid, p in clothing.items() if pid not in watched]
-    if items:
-        time.sleep(DELAY_BETWEEN_REQUESTS)
-        check_watchlist({**cfg, "items": items}, state)
+    # Items that stay listed: alert when one, or one of its sizes, comes back in stock.
+    if on_sale:
+        time.sleep(PAGE_DELAY)
+        check_watchlist({**cfg, "items": [{"url": p["url"]} for p in on_sale.values()]}, state)
 
 
 # ---------- notifications ----------
@@ -416,10 +442,10 @@ def run_once():
     cfg = load_config()
     state = load_json(STATE, {})
     try:
-        check_watchlist(cfg, state)
-        if cfg.get("watch_new_products", True):
+        check_clothing(cfg, state)
+        if cfg.get("items"):  # optional: specific products to watch as well
             time.sleep(DELAY_BETWEEN_REQUESTS)
-            check_new_products(cfg, state)
+            check_watchlist(cfg, state)
     except RateLimited as e:
         log(f"Site is rate-limiting us ({e}); stopping this round, will retry next time.")
     finally:
